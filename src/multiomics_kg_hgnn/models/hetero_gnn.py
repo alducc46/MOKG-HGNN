@@ -58,6 +58,7 @@ class HeteroInputEncoder(nn.Module):
 # family. RGCNConv here is relational (per-relation weights), so it IS hetero;
 # it is the simple end of the hetero spectrum, not the homogeneous baseline.
 # Each builder returns an nn.Module whose forward is (x_dict, edge_index_dict) -> x_dict.
+# A fourth entry, homo_sage, is the homogeneous CONTROL of hetero_sage (see below).
 # --------------------------------------------------------------------------
 def _build_hgt(metadata, hidden, num_layers, heads, dropout):
     return _HGTStack(metadata, hidden, num_layers, heads, dropout)
@@ -152,10 +153,60 @@ class _RGCNStack(nn.Module):
         return out
 
 
+# --------------------------------------------------------------------------
+# Homogeneous CONTROL (TICKET_01, Step 2) - not a fourth candidate backbone.
+# Same depth/width/activation/dropout as hetero_sage, but ONE SAGEConv per layer
+# on the graph with every relation merged into a single, untyped edge set: the
+# message passing ignores the relation type (one weight set, one mean over ALL
+# neighbours). Node types survive only OUTSIDE the backbone (type-specific
+# encoder and readout), which the ticket keeps on purpose. Comparing it with
+# hetero_sage answers "does typing the edges pay off?".
+# --------------------------------------------------------------------------
+def _build_homo_sage(metadata, hidden, num_layers, heads, dropout):
+    return _HomoSAGEStack(metadata, hidden, num_layers, dropout)
+
+
+class _HomoSAGEStack(nn.Module):
+    """Plain GraphSAGE on the homogenized view of the hetero graph. Node blocks
+    follow the fixed order of metadata[0] (as in _RGCNStack); the edges of all
+    relations are concatenated WITHOUT an edge_type, then split back per type."""
+
+    def __init__(self, metadata, hidden, num_layers, dropout):
+        super().__init__()
+        self.node_types, _ = metadata
+        self.convs = nn.ModuleList([SAGEConv(hidden, hidden) for _ in range(num_layers)])
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x_dict, edge_index_dict):
+        # one node index space: concatenate node blocks, record per-type offsets
+        offsets, cursor, xs = {}, 0, []
+        for nt in self.node_types:
+            offsets[nt] = cursor
+            xs.append(x_dict[nt])
+            cursor += x_dict[nt].size(0)
+        x = torch.cat(xs, dim=0)
+
+        # one untyped edge set: shift every relation into the global index space
+        ei_list = []
+        for (src_t, _, dst_t), ei in edge_index_dict.items():
+            shifted = ei.clone()
+            shifted[0] = shifted[0] + offsets[src_t]
+            shifted[1] = shifted[1] + offsets[dst_t]
+            ei_list.append(shifted)
+        edge_index = torch.cat(ei_list, dim=1)
+
+        for conv in self.convs:
+            x = self.drop(conv(x, edge_index).relu())
+
+        # split back into a per-type dict
+        return {nt: x[offsets[nt]:offsets[nt] + x_dict[nt].size(0)] for nt in self.node_types}
+
+
 BACKBONES = {
     "hgt": _build_hgt,
     "hetero_sage": _build_hetero_sage,
     "rgcn": _build_rgcn,
+    "homo_sage": _build_homo_sage,   # homogeneous control of hetero_sage (TICKET_01)
 }
 
 
