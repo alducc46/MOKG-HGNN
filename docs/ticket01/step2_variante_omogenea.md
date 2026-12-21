@@ -252,4 +252,4 @@ Il job è terminato con stato **`COMPLETED`** (`ExitCode 0:0`) in **6 min 41 s**
 
 ## Prossimo passo
 
-Step 3: un run di prova per ciascuno dei sei modelli KG a 700 geni per stimare i tempi, poi i 120 run del regime KG (tre backbone e le loro tre varianti omogenee), seguiti dai 20 run di SH-kg.
+Step 3, solo a 700 geni: un run di prova per ciascuno dei sei modelli KG per stimare i tempi, poi i 60 run del regime KG (tre backbone e le loro tre varianti omogenee, sugli split 43-52), seguiti dai 10 run di SH-kg.

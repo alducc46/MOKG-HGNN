@@ -1,28 +1,30 @@
 # TICKET_01 – Step 3: esecuzione della griglia di confronto
 
-**Data:** 17/12/2026, aggiornato il 20/12/2026 (varianti omogenee per tutti i backbone) · **Stato:** codice pronto e testato su dati sintetici; run di prova e griglia completa da eseguire sul cluster
+**Data:** 17/12/2026, aggiornato il 20/12/2026 (varianti omogenee per tutti i backbone) e il 21/12/2026 (solo 700 geni) · **Stato:** codice pronto e testato su dati sintetici; run di prova e griglia completa da eseguire sul cluster
 
 ## Obiettivo
 
 Lo Step 3 è la **fase di misura**. Si eseguono gli addestramenti completi su cui si baserà l'analisi statistica dello Step 4:
 
-- **120 run del regime KG**: HeteroSAGE, RGCN e HGT, più le loro varianti omogenee `homo_sage`, `homo_rgcn` e `homo_hgt` (Step 2), a 700 e 20 geni, sugli split 43-52;
-- **20 run di SH-kg**: l'MLP solo sulle feature, senza grafo, sugli stessi livelli e split.
+- **60 run del regime KG**: HeteroSAGE, RGCN e HGT, più le loro varianti omogenee `homo_sage`, `homo_rgcn` e `homo_hgt` (Step 2), a **700 geni**, sugli split 43-52;
+- **10 run di SH-kg**: l'MLP solo sulle feature, senza grafo, a 700 geni sugli stessi split.
+
+**Un solo livello di geni.** La riformulazione del ticket prevedeva due livelli, 700 e 20 geni. Su decisione di Giovanni, gli addestramenti dello Step 3 si eseguono **solo a 700 geni**, come lo smoke test dello Step 2. Il livello a 20 geni, con cui si voleva verificare se il backbone conta di più quando le feature sono povere, è quindi fuori da questa griglia.
 
 Prima del lancio completo si esegue un **run di prova per ogni modello a 700 geni**, per misurare i tempi reali.
 
 ## La griglia
 
-| Modello | Livelli | Split | Run | Config (congelato, Step 1) |
+| Modello | Geni | Split | Run | Config (congelato, Step 1) |
 |---|---|---|---|---|
-| `hetero_sage` | 700, 20 | 43-52 | 20 | `configs/config_kg_hgnn_sage.yml` |
-| `homo_sage` (controllo, Step 2) | 700, 20 | 43-52 | 20 | `configs/config_kg_hgnn_sage.yml` |
-| `rgcn` | 700, 20 | 43-52 | 20 | `configs/config_kg_hgnn_rgcn.yml` |
-| `homo_rgcn` (controllo, Step 2) | 700, 20 | 43-52 | 20 | `configs/config_kg_hgnn_rgcn.yml` |
-| `hgt` | 700, 20 | 43-52 | 20 | `configs/config_kg_hgnn_hgt.yml` |
-| `homo_hgt` (controllo, Step 2) | 700, 20 | 43-52 | 20 | `configs/config_kg_hgnn_hgt.yml` |
-| `sh_kg` (MLP solo feature) | 700, 20 | 43-52 | 20 | quello del run `hetero_sage` della stessa cella |
-| **Totale** | | | **140** | |
+| `hetero_sage` | 700 | 43-52 | 10 | `configs/config_kg_hgnn_sage.yml` |
+| `homo_sage` (controllo, Step 2) | 700 | 43-52 | 10 | `configs/config_kg_hgnn_sage.yml` |
+| `rgcn` | 700 | 43-52 | 10 | `configs/config_kg_hgnn_rgcn.yml` |
+| `homo_rgcn` (controllo, Step 2) | 700 | 43-52 | 10 | `configs/config_kg_hgnn_rgcn.yml` |
+| `hgt` | 700 | 43-52 | 10 | `configs/config_kg_hgnn_hgt.yml` |
+| `homo_hgt` (controllo, Step 2) | 700 | 43-52 | 10 | `configs/config_kg_hgnn_hgt.yml` |
+| `sh_kg` (MLP solo feature) | 700 | 43-52 | 10 | quello del run `hetero_sage` della stessa cella |
+| **Totale** | | | **70** | |
 
 Ogni variante omogenea usa il config congelato del backbone che controlla, così la coppia differisce solo nella tipizzazione degli archi.
 
@@ -46,10 +48,9 @@ Fuori dalla repo, in `~/mokg_slurm/`, c'è il job Slurm `ticket01_grid.sbatch`: 
 
 | Task | Celle |
 |---|---|
-| 0-5 | i 6 modelli KG a 700 geni sullo split 43: **i run di prova** |
-| 0-59 | tutte le celle KG a 700 geni |
-| 60-119 | tutte le celle KG a 20 geni |
-| 120-139 | SH-kg (120 = 700 geni, split 43; 139 = 20 geni, split 52) |
+| 0-5 | i 6 modelli KG sullo split 43: **i run di prova** |
+| 0-59 | tutte le celle KG (6 modelli × 10 split) |
+| 60-69 | SH-kg (60 = split 43; 69 = split 52) |
 
 **Ripresa automatica.** `run_cell.sh` usa l'opzione `--resume` di `train_and_eval.sh`, e `run_sh_kg.py` fa lo stesso controllo. Una cella già completata con lo stesso config viene saltata, e un task interrotto e rimesso in coda da Slurm rifà solo il run che mancava.
 
@@ -81,13 +82,13 @@ Tutti i comandi vanno lanciati dalla radice della repo (`~/Projects/MOKG-HGNN`).
 
 ```bash
 mkdir -p logs/slurm
-sbatch --array=0-5 ~/mokg_slurm/ticket01_grid.sbatch
+sbatch --array=0-5%3 ~/mokg_slurm/ticket01_grid.sbatch
 ```
 
-**2. Prova di SH-kg**, quando il task 0 (`hetero_sage`) è terminato:
+**2. Prova di SH-kg**, accodata subito ma in partenza solo dopo il task 0 (`hetero_sage`):
 
 ```bash
-sbatch --array=120 --time=00:30:00 ~/mokg_slurm/ticket01_grid.sbatch
+sbatch --array=60 --time=00:30:00 --dependency=afterok:<JOBID>_0 ~/mokg_slurm/ticket01_grid.sbatch
 ```
 
 **3. Lettura dei tempi:**
@@ -102,16 +103,16 @@ Questi dati servono a fissare il `--time` della griglia completa. Il default del
 **4. Griglia completa**, al massimo 3 task alla volta come negli script di Giovanni:
 
 ```bash
-sbatch --array=6-119%3 --time=<dai run di prova> ~/mokg_slurm/ticket01_grid.sbatch
+sbatch --array=6-59%3 --time=<dai run di prova> ~/mokg_slurm/ticket01_grid.sbatch
 ```
 
 Quando le celle `hetero_sage` sono complete, si lancia SH-kg:
 
 ```bash
-sbatch --array=121-139%3 --time=00:30:00 ~/mokg_slurm/ticket01_grid.sbatch
+sbatch --array=61-69%3 --time=00:30:00 ~/mokg_slurm/ticket01_grid.sbatch
 ```
 
-**5. Controllo finale.** `grid_status.py` deve riportare `140/140 cells done`. Inoltre ogni run SH-kg deve avere `"paired": true` nel suo `panel_check.json`.
+**5. Controllo finale.** `grid_status.py` deve riportare `70/70 cells done`. Inoltre ogni run SH-kg deve avere `"paired": true` nel suo `panel_check.json`.
 
 ## Verifica del codice (test su dati sintetici)
 
@@ -119,7 +120,7 @@ Il codice è stato provato su una copia della repo con un grafo sintetico che ha
 
 | Controllo | Esito |
 |---|---|
-| La corrispondenza fra task e celle copre le 140 celle, ciascuna una sola volta, e i task 0-5 sono i run di prova | OK |
+| La corrispondenza fra task e celle copre le 70 celle, ciascuna una sola volta, e i task 0-5 sono i run di prova | OK |
 | `run_cell.sh` (in modalità di prova, `DRY_RUN=1`) genera il config derivato, con solo `experiment_name` cambiato, e il comando `train_and_eval.sh` atteso; ogni variante omogenea usa il config del suo backbone | OK |
 | `run_cell.sh` rifiuta uno split fuori da 43-52 (es. 42) | OK |
 | `run_sh_kg.py` trova il run `hetero_sage` appaiato e si ferma con un messaggio chiaro se manca | OK |
@@ -136,4 +137,4 @@ Restano da provare sul cluster l'addestramento completo, la costruzione dei graf
 
 ## Prossimo passo
 
-Step 4: aggregazione e test statistici. Per ogni livello si costruisce la tabella modello × split della macro-F1 di test, poi si applicano Friedman, Wilcoxon con correzione di Holm e le etichette materiale / parità / non conclusivo. I contrasti dell'eterogeneità diventano tre, uno per backbone: ogni backbone contro la sua variante omogenea.
+Step 4: aggregazione e test statistici. Si costruisce la tabella modello × split (700 geni) della macro-F1 di test, poi si applicano Friedman, Wilcoxon con correzione di Holm e le etichette materiale / parità / non conclusivo. I contrasti dell'eterogeneità diventano tre, uno per backbone: ogni backbone contro la sua variante omogenea.

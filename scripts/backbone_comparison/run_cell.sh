@@ -5,7 +5,7 @@
 #     MODEL      hetero_sage | rgcn | hgt               (regime KG, via train_and_eval.sh)
 #                homo_sage | homo_rgcn | homo_hgt       (their homogeneous controls, idem)
 #                sh_kg                                  (features-only MLP, via run_sh_kg.py)
-#     LEVEL      number of genes (the ticket uses 700 and 20)
+#     LEVEL      number of genes (the ticket grid uses 700 only)
 #     SPLIT_SEED one of the frozen evaluation splits 43-52
 #
 # Regime KG: the frozen, tuned config of the backbone (configs/config_kg_hgnn_<x>.yml; a
