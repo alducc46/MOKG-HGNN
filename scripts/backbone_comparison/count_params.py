@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """TICKET_01 - Step 2: smoke-test verdict and parameter counts from the saved runs.
 
+Pairs: hetero_sage/homo_sage, rgcn/homo_rgcn, hgt/homo_hgt (backbone vs its homogeneous control).
+
 The number of parameters does not depend on training (only their values do), so it
 is read EXACTLY from each smoke run's checkpoint (model_best.pt, a state_dict): every
 tensor is a learned parameter (the model has no buffers), grouped by the top-level
@@ -44,6 +46,27 @@ def finite(v):
         return False
 
 
+PAIRS = [("hetero_sage", "homo_sage"), ("rgcn", "homo_rgcn"), ("hgt", "homo_hgt")]
+
+
+def relation_weight_sets(sd):
+    """Relation-specific weight sets in the first backbone layer, read from the keys:
+    HGT -> one prior p_rel per relation; RGCN -> first dim of the relation weight (or of
+    the basis coefficients); hetero SAGE -> one SAGEConv per relation; plain SAGE -> 1."""
+    pre = "backbone.convs.0."
+    p_rel = [k for k in sd if k.startswith(pre + "p_rel.")]
+    if p_rel:
+        return len(p_rel)
+    if pre + "comp" in sd:                                        # RGCN with basis decomposition
+        return int(sd[pre + "comp"].shape[0])
+    if pre + "weight" in sd and sd[pre + "weight"].dim() == 3:   # RGCN: (relations, in, out)
+        return int(sd[pre + "weight"].shape[0])
+    per_rel = [k for k in sd if k.startswith(pre + "convs.") and k.endswith("lin_l.weight")]
+    if per_rel:
+        return len(per_rel)
+    return 1 if pre + "lin_l.weight" in sd else None
+
+
 def inspect(run_dir):
     run_dir = Path(run_dir)
     missing = [f for f in REQUIRED if not (run_dir / f).exists()]
@@ -75,8 +98,7 @@ def inspect(run_dir):
         counts[k.split(".", 1)[0]] += t.numel()
     info["params"] = {g: counts.get(g, 0) for g in GROUPS}
     info["params"]["total"] = sum(counts.values())
-    # SAGEConv count = number of lin_l weights inside the backbone
-    info["sage_convs"] = sum(1 for k in sd if k.startswith("backbone.") and k.endswith("lin_l.weight"))
+    info["rel_sets"] = relation_weight_sets(sd)
     return info
 
 
@@ -86,6 +108,7 @@ def main():
     ap.add_argument("--exp-prefix", default="ticket01_smoke",
                     help="experiment folders results/<prefix>_<backbone>/ to scan")
     ap.add_argument("--run-dirs", nargs="*", help="explicit run folders (skip the scan)")
+    ap.add_argument("--genes", type=int, nargs="*", help="keep only these gene levels (default: all)")
     ap.add_argument("--out", help="also write the table (markdown) to this file")
     args = ap.parse_args()
 
@@ -96,7 +119,9 @@ def main():
     for d in dirs:                                   # sorted by timestamp -> last one wins
         r = inspect(d)
         newest[(r.get("backbone"), r.get("genes"), r.get("split"), d if r["missing"] else "")] = r
-    runs = sorted(newest.values(), key=lambda r: (r.get("genes") or 0, str(r.get("backbone"))))
+    order = {m: i for i, m in enumerate(sum(map(list, PAIRS), []))}
+    runs = [r for r in newest.values() if r["missing"] or not args.genes or r.get("genes") in args.genes]
+    runs = sorted(runs, key=lambda r: (-(r.get("genes") or 0), order.get(r.get("backbone"), 99)))
 
     lines = ["## Smoke test", "",
              "| Backbone | Geni | Split | Epoche (eseguite/attese) | s/epoca | Relazioni | Esito | Run |",
@@ -110,13 +135,13 @@ def main():
                      f"| {sec} | {r['num_relations']} | {'PASS' if r['ok'] else 'FAIL'} | `{r['run_dir']}` |")
 
     lines += ["", "## Numero di parametri (dal checkpoint)", "",
-              "| Geni | Backbone | SAGEConv | Encoder | Backbone (parametri) | Classificatore | Totale |",
+              "| Geni | Modello | Pesi per relazione (strato 1) | Encoder | Backbone | Classificatore | Totale |",
               "|---|---|---|---|---|---|---|"]
     for r in runs:
         if r["missing"]:
             continue
         p = r["params"]
-        lines.append(f"| {r['genes']} | {r['backbone']} | {r['sage_convs']} | {p['encoder']:,} "
+        lines.append(f"| {r['genes']} | {r['backbone']} | {r['rel_sets']} | {p['encoder']:,} "
                      f"| {p['backbone']:,} | {p['classifier']:,} | {p['total']:,} |")
     by_level = defaultdict(dict)
     for r in runs:
@@ -124,10 +149,11 @@ def main():
             by_level[r["genes"]][r["backbone"]] = r["params"]
     ratios = []
     for g, d in sorted(by_level.items()):
-        if "hetero_sage" in d and "homo_sage" in d:
-            h, o = d["hetero_sage"], d["homo_sage"]
-            ratios.append(f"- {g} geni: backbone hetero/omogeneo = {h['backbone'] / o['backbone']:.1f}x; "
-                          f"modello intero = {h['total'] / o['total']:.2f}x")
+        for het, homo in PAIRS:
+            if het in d and homo in d:
+                h, o = d[het], d[homo]
+                ratios.append(f"- {g} geni, {het} / {homo}: backbone {h['backbone'] / o['backbone']:.1f}x; "
+                              f"modello intero {h['total'] / o['total']:.2f}x")
     if ratios:
         lines += ["", "Rapporti:", ""] + ratios
     text = "\n".join(lines)

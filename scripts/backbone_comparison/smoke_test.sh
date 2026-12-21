@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# TICKET_01 - Step 2: smoke test of the homogeneous control (homo_sage) and of its
-# heterogeneous counterpart (hetero_sage), then parameter count from the checkpoints.
+# TICKET_01 - Step 2: smoke test of the three backbones and of their homogeneous controls
+# (hetero_sage/homo_sage, rgcn/homo_rgcn, hgt/homo_hgt), then parameter count from the
+# checkpoints.
 #
-# Smoke test = the ticket's mini-run: 2 epochs, split 43, through the normal pipeline
-# (train_and_eval.sh -> feature selection -> graph template -> train.py). It only
+# Smoke test = the ticket's mini-run: 2 epochs, 700 genes, split 43, through the normal
+# pipeline (train_and_eval.sh -> feature selection -> graph template -> train.py). It only
 # proves that a run goes through end to end; its macro-F1 means nothing.
-# Both versions use the tuned hetero_sage config (configs/config_kg_hgnn_sage.yml),
-# with ONLY num_epochs changed to 2 and a separate experiment name, so smoke runs
-# never mix with real ones (results/ticket01_smoke_<backbone>/).
+# Every model uses the tuned config of ITS backbone (configs/config_kg_hgnn_<x>.yml; a
+# control uses the one of the backbone it controls), with ONLY num_epochs changed to 2
+# and a separate experiment name, so smoke runs never mix with real ones
+# (results/ticket01_smoke_<model>/).
 #
 # Usage (from the repo root):
-#   bash scripts/backbone_comparison/smoke_test.sh                  # 20 and 700 genes
-#   GENE_LEVELS="20" bash scripts/backbone_comparison/smoke_test.sh  # ticket minimum
-# Knobs: GENE_LEVELS (default "20 700"), BACKBONES (default "homo_sage hetero_sage"),
-#        SPLIT_SEED (default 43), EPOCHS (default 2), BASE_CONFIG, ENV_NAME (default gnn).
+#   bash scripts/backbone_comparison/smoke_test.sh                     # ticket: 700 genes
+#   MODELS="rgcn homo_rgcn" bash scripts/backbone_comparison/smoke_test.sh
+# Knobs: MODELS (default: all six), GENE_LEVELS (default "700"), SPLIT_SEED (default 43),
+#        EPOCHS (default 2), ENV_NAME (default gnn).
 set -euo pipefail
 
-GENE_LEVELS="${GENE_LEVELS:-20 700}"
-BACKBONES="${BACKBONES:-homo_sage hetero_sage}"
+GENE_LEVELS="${GENE_LEVELS:-700}"
+MODELS="${MODELS:-hetero_sage homo_sage rgcn homo_rgcn hgt homo_hgt}"
 SPLIT_SEED="${SPLIT_SEED:-43}"
 EPOCHS="${EPOCHS:-2}"
-BASE_CONFIG="${BASE_CONFIG:-configs/config_kg_hgnn_sage.yml}"
 ENV_NAME="${ENV_NAME:-gnn}"
 EXP_NAME="ticket01_smoke"
 py() { conda run --no-capture-output -n "$ENV_NAME" python -u "$@"; }
@@ -30,12 +31,11 @@ py() { conda run --no-capture-output -n "$ENV_NAME" python -u "$@"; }
 # 0) the frozen splits must be intact (Step 1 manifest)
 py scripts/backbone_comparison/freeze_splits.py
 
-# 1) smoke config: the tuned hetero_sage config, only epochs and experiment name changed
+# 1) smoke configs: the tuned config of each backbone, only epochs and experiment name changed
 #    (helper written to a temp .py: `conda run python -` with a heredoc is not portable)
-SMOKE_CFG="$(mktemp --suffix=.yml)"
-MKCFG="$(mktemp --suffix=.py)"
-trap 'rm -f "$SMOKE_CFG" "$MKCFG"' EXIT
-cat > "$MKCFG" <<'PY'
+SMOKE_DIR="$(mktemp -d)"
+trap 'rm -rf "$SMOKE_DIR"' EXIT
+cat > "$SMOKE_DIR/mkcfg.py" <<'PY'
 import sys, yaml
 src, dst, epochs, exp = sys.argv[1:5]
 cfg = yaml.safe_load(open(src))
@@ -43,18 +43,30 @@ cfg["train"]["num_epochs"] = int(epochs)
 cfg["project"]["experiment_name"] = exp
 yaml.safe_dump(cfg, open(dst, "w"))
 PY
-py "$MKCFG" "$BASE_CONFIG" "$SMOKE_CFG" "$EPOCHS" "$EXP_NAME"
+base_config() {   # model -> tuned config of its backbone
+    case "$1" in
+        hetero_sage|homo_sage) echo configs/config_kg_hgnn_sage.yml ;;
+        rgcn|homo_rgcn)        echo configs/config_kg_hgnn_rgcn.yml ;;
+        hgt|homo_hgt)          echo configs/config_kg_hgnn_hgt.yml ;;
+        *) echo "unknown model: $1" >&2; exit 1 ;;
+    esac
+}
+for b in sage rgcn hgt; do
+    py "$SMOKE_DIR/mkcfg.py" "configs/config_kg_hgnn_${b}.yml" "$SMOKE_DIR/smoke_${b}.yml" "$EPOCHS" "$EXP_NAME"
+done
 
-# 2) one run per (gene level, backbone) on split SPLIT_SEED
+# 2) one run per (gene level, model) on split SPLIT_SEED
 for genes in $GENE_LEVELS; do
-    for bb in $BACKBONES; do
+    for m in $MODELS; do
+        base="$(base_config "$m")"
+        cfg="$SMOKE_DIR/smoke_$(basename "$base" .yml | sed 's/config_kg_hgnn_//').yml"
         echo ""
-        echo "==================== smoke | $bb | $genes genes | split $SPLIT_SEED | $EPOCHS epochs ===================="
-        CONFIG="$SMOKE_CFG" START_SEED="$SPLIT_SEED" TOP_GENES="$genes" BACKBONE="$bb" \
+        echo "==================== smoke | $m | $genes genes | split $SPLIT_SEED | $EPOCHS epochs ===================="
+        CONFIG="$cfg" START_SEED="$SPLIT_SEED" TOP_GENES="$genes" BACKBONE="$m" \
             ENV_NAME="$ENV_NAME" bash train_and_eval.sh --runs 1
     done
 done
 
 # 3) success criteria + parameter counts from the saved checkpoints
 py scripts/backbone_comparison/count_params.py --exp-prefix "$EXP_NAME" \
-    --out docs/ticket01/step2_param_counts.md
+    --genes $GENE_LEVELS --out docs/ticket01/step2_param_counts.md

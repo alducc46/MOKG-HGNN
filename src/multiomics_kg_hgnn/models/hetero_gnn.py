@@ -58,7 +58,8 @@ class HeteroInputEncoder(nn.Module):
 # family. RGCNConv here is relational (per-relation weights), so it IS hetero;
 # it is the simple end of the hetero spectrum, not the homogeneous baseline.
 # Each builder returns an nn.Module whose forward is (x_dict, edge_index_dict) -> x_dict.
-# A fourth entry, homo_sage, is the homogeneous CONTROL of hetero_sage (see below).
+# Three more entries, homo_sage / homo_rgcn / homo_hgt, are the homogeneous
+# CONTROLS of the three backbones (TICKET_01, see below).
 # --------------------------------------------------------------------------
 def _build_hgt(metadata, hidden, num_layers, heads, dropout):
     return _HGTStack(metadata, hidden, num_layers, heads, dropout)
@@ -154,22 +155,49 @@ class _RGCNStack(nn.Module):
 
 
 # --------------------------------------------------------------------------
-# Homogeneous CONTROL (TICKET_01, Step 2) - not a fourth candidate backbone.
-# Same depth/width/activation/dropout as hetero_sage, but ONE SAGEConv per layer
-# on the graph with every relation merged into a single, untyped edge set: the
-# message passing ignores the relation type (one weight set, one mean over ALL
-# neighbours). Node types survive only OUTSIDE the backbone (type-specific
-# encoder and readout), which the ticket keeps on purpose. Comparing it with
-# hetero_sage answers "does typing the edges pay off?".
+# Homogeneous CONTROLS (TICKET_01, Step 2) - one per backbone, not new candidates.
+# Each is its backbone with the relation type REMOVED from message passing: same
+# operator, depth, width, heads, activation and dropout, but run on the graph with
+# every relation merged into a single untyped edge set (and, for HGT, a single node
+# type), so there is one set of relation weights instead of one per relation.
+# Node types survive only OUTSIDE the backbone (type-specific encoder and readout),
+# which the ticket keeps on purpose. Comparing each backbone with its control
+# answers "does typing the edges pay off?" for that backbone.
+#   homo_sage -> one SAGEConv per layer                 (vs one per relation)
+#   homo_rgcn -> RGCNConv with num_relations=1          (vs one weight per relation)
+#   homo_hgt  -> HGTConv on one node type / one relation (vs per-type K/Q/V, per-relation
+#                attention, message and prior)
 # --------------------------------------------------------------------------
+def _homogenize(x_dict, edge_index_dict, node_types):
+    """Typed graph -> one node index space and one untyped edge set. Node blocks
+    follow the fixed order of node_types (as in _RGCNStack); returns the stacked
+    features, the merged edge_index and the per-type offsets."""
+    offsets, cursor, xs = {}, 0, []
+    for nt in node_types:
+        offsets[nt] = cursor
+        xs.append(x_dict[nt])
+        cursor += x_dict[nt].size(0)
+    ei_list = []
+    for (src_t, _, dst_t), ei in edge_index_dict.items():
+        shifted = ei.clone()
+        shifted[0] = shifted[0] + offsets[src_t]
+        shifted[1] = shifted[1] + offsets[dst_t]
+        ei_list.append(shifted)
+    return torch.cat(xs, dim=0), torch.cat(ei_list, dim=1), offsets
+
+
+def _split_back(x, x_dict, offsets, node_types):
+    """Inverse of _homogenize on the node side: per-type dict, original sizes."""
+    return {nt: x[offsets[nt]:offsets[nt] + x_dict[nt].size(0)] for nt in node_types}
+
+
 def _build_homo_sage(metadata, hidden, num_layers, heads, dropout):
     return _HomoSAGEStack(metadata, hidden, num_layers, dropout)
 
 
 class _HomoSAGEStack(nn.Module):
-    """Plain GraphSAGE on the homogenized view of the hetero graph. Node blocks
-    follow the fixed order of metadata[0] (as in _RGCNStack); the edges of all
-    relations are concatenated WITHOUT an edge_type, then split back per type."""
+    """Homogeneous control of hetero_sage: plain GraphSAGE (one SAGEConv per layer)
+    on the homogenized view, i.e. one weight set and one mean over ALL neighbours."""
 
     def __init__(self, metadata, hidden, num_layers, dropout):
         super().__init__()
@@ -178,35 +206,65 @@ class _HomoSAGEStack(nn.Module):
         self.drop = nn.Dropout(dropout)
 
     def forward(self, x_dict, edge_index_dict):
-        # one node index space: concatenate node blocks, record per-type offsets
-        offsets, cursor, xs = {}, 0, []
-        for nt in self.node_types:
-            offsets[nt] = cursor
-            xs.append(x_dict[nt])
-            cursor += x_dict[nt].size(0)
-        x = torch.cat(xs, dim=0)
-
-        # one untyped edge set: shift every relation into the global index space
-        ei_list = []
-        for (src_t, _, dst_t), ei in edge_index_dict.items():
-            shifted = ei.clone()
-            shifted[0] = shifted[0] + offsets[src_t]
-            shifted[1] = shifted[1] + offsets[dst_t]
-            ei_list.append(shifted)
-        edge_index = torch.cat(ei_list, dim=1)
-
+        x, edge_index, offsets = _homogenize(x_dict, edge_index_dict, self.node_types)
         for conv in self.convs:
             x = self.drop(conv(x, edge_index).relu())
+        return _split_back(x, x_dict, offsets, self.node_types)
 
-        # split back into a per-type dict
-        return {nt: x[offsets[nt]:offsets[nt] + x_dict[nt].size(0)] for nt in self.node_types}
+
+def _build_homo_rgcn(metadata, hidden, num_layers, heads, dropout):
+    return _HomoRGCNStack(metadata, hidden, num_layers, dropout)
+
+
+class _HomoRGCNStack(_RGCNStack):
+    """Homogeneous control of rgcn: the SAME stack and forward as _RGCNStack, but
+    every relation is mapped to relation id 0 and RGCNConv has num_relations=1,
+    so a single relation weight is shared by all edges."""
+
+    def __init__(self, metadata, hidden, num_layers, dropout):
+        nn.Module.__init__(self)                    # same attributes as _RGCNStack
+        self.node_types, self.edge_types = metadata
+        self.rel2id = {et: 0 for et in self.edge_types}
+        self.convs = nn.ModuleList([
+            RGCNConv(hidden, hidden, num_relations=1) for _ in range(num_layers)])
+        self.drop = nn.Dropout(dropout)
+
+
+def _build_homo_hgt(metadata, hidden, num_layers, heads, dropout):
+    return _HomoHGTStack(metadata, hidden, num_layers, heads, dropout)
+
+
+class _HomoHGTStack(nn.Module):
+    """Homogeneous control of hgt: HGTConv (same heads) on the homogenized view
+    declared as ONE node type and ONE relation, so K/Q/V projections, attention
+    and message matrices, relation prior and output/skip are shared by all."""
+    NODE = "node"
+    REL = ("node", "to", "node")
+
+    def __init__(self, metadata, hidden, num_layers, heads, dropout):
+        super().__init__()
+        self.node_types, _ = metadata
+        homo_meta = ([self.NODE], [self.REL])
+        self.convs = nn.ModuleList(
+            [HGTConv(hidden, hidden, homo_meta, heads=heads) for _ in range(num_layers)])
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x_dict, edge_index_dict):
+        x, edge_index, offsets = _homogenize(x_dict, edge_index_dict, self.node_types)
+        for conv in self.convs:
+            x = conv({self.NODE: x}, {self.REL: edge_index})[self.NODE]
+            x = self.drop(x.relu())
+        return _split_back(x, x_dict, offsets, self.node_types)
 
 
 BACKBONES = {
     "hgt": _build_hgt,
     "hetero_sage": _build_hetero_sage,
     "rgcn": _build_rgcn,
-    "homo_sage": _build_homo_sage,   # homogeneous control of hetero_sage (TICKET_01)
+    # homogeneous controls (TICKET_01): relation type removed from message passing
+    "homo_sage": _build_homo_sage,
+    "homo_rgcn": _build_homo_rgcn,
+    "homo_hgt": _build_homo_hgt,
 }
 
 
