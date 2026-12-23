@@ -10,7 +10,7 @@ registry makes adding HeteroConv+SAGE / RGCN a one-function change (see the TODO
 
 import torch
 import torch.nn as nn
-from torch_geometric.nn import (HGTConv, HeteroConv, SAGEConv, RGCNConv,
+from torch_geometric.nn import (GCNConv, TransformerConv, HGTConv, HeteroConv, SAGEConv, RGCNConv,
                                 global_mean_pool)
 
 
@@ -58,8 +58,9 @@ class HeteroInputEncoder(nn.Module):
 # family. RGCNConv here is relational (per-relation weights), so it IS hetero;
 # it is the simple end of the hetero spectrum, not the homogeneous baseline.
 # Each builder returns an nn.Module whose forward is (x_dict, edge_index_dict) -> x_dict.
-# Three more entries, homo_sage / homo_rgcn / homo_hgt, are the homogeneous
-# CONTROLS of the three backbones (TICKET_01, see below).
+# More entries are homogeneous references of the three backbones (TICKET_01, see
+# below): the NATIVE homogeneous networks homo_sage / homo_gcn / homo_gt and the
+# DERIVED controls homo_rgcn / homo_hgt.
 # --------------------------------------------------------------------------
 def _build_hgt(metadata, hidden, num_layers, heads, dropout):
     return _HGTStack(metadata, hidden, num_layers, heads, dropout)
@@ -257,14 +258,76 @@ class _HomoHGTStack(nn.Module):
         return _split_back(x, x_dict, offsets, self.node_types)
 
 
+# --------------------------------------------------------------------------
+# NATIVE homogeneous references (TICKET_01, Step 2, revision of 22/12/2026).
+# The plain homogeneous network each backbone comes from, run on the same
+# homogenized view and with the same depth, width, activation and dropout:
+#   hetero_sage -> GraphSAGE          (homo_sage, above: SAGEConv)
+#   rgcn        -> GCN                (homo_gcn:  GCNConv)
+#   hgt         -> Graph Transformer  (homo_gt:   TransformerConv, HGT's heads)
+# Unlike the derived controls they also differ from their backbone in the operator
+# itself: GCNConv uses the symmetric normalisation D^-1/2 (A+I) D^-1/2 with self
+# loops instead of RGCN's root weight + per-relation mean; TransformerConv has no
+# per-node-type projections and no per-relation attention/message/prior of HGT.
+# --------------------------------------------------------------------------
+def _build_homo_gcn(metadata, hidden, num_layers, heads, dropout):
+    return _HomoGCNStack(metadata, hidden, num_layers, dropout)
+
+
+class _HomoGCNStack(nn.Module):
+    """Native homogeneous reference of rgcn: GCN (GCNConv, PyG defaults: self loops
+    and symmetric normalisation) on the homogenized view."""
+
+    def __init__(self, metadata, hidden, num_layers, dropout):
+        super().__init__()
+        self.node_types, _ = metadata
+        self.convs = nn.ModuleList([GCNConv(hidden, hidden) for _ in range(num_layers)])
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x_dict, edge_index_dict):
+        x, edge_index, offsets = _homogenize(x_dict, edge_index_dict, self.node_types)
+        for conv in self.convs:
+            x = self.drop(conv(x, edge_index).relu())
+        return _split_back(x, x_dict, offsets, self.node_types)
+
+
+def _build_homo_gt(metadata, hidden, num_layers, heads, dropout):
+    return _HomoGTStack(metadata, hidden, num_layers, heads, dropout)
+
+
+class _HomoGTStack(nn.Module):
+    """Native homogeneous reference of hgt: Graph Transformer (TransformerConv) on the
+    homogenized view, with HGT's heads. Each head has hidden/heads channels and the
+    heads are concatenated, so the width stays `hidden` (as in HGTConv); root/skip
+    weight on, no gating (beta), no attention dropout (HGTConv has none either)."""
+
+    def __init__(self, metadata, hidden, num_layers, heads, dropout):
+        super().__init__()
+        if hidden % heads:
+            raise ValueError(f"homo_gt: heads ({heads}) must divide hidden ({hidden})")
+        self.node_types, _ = metadata
+        self.convs = nn.ModuleList([
+            TransformerConv(hidden, hidden // heads, heads=heads, concat=True)
+            for _ in range(num_layers)])
+        self.drop = nn.Dropout(dropout)
+
+    def forward(self, x_dict, edge_index_dict):
+        x, edge_index, offsets = _homogenize(x_dict, edge_index_dict, self.node_types)
+        for conv in self.convs:
+            x = self.drop(conv(x, edge_index).relu())
+        return _split_back(x, x_dict, offsets, self.node_types)
+
+
 BACKBONES = {
     "hgt": _build_hgt,
     "hetero_sage": _build_hetero_sage,
     "rgcn": _build_rgcn,
-    # homogeneous controls (TICKET_01): relation type removed from message passing
-    "homo_sage": _build_homo_sage,
-    "homo_rgcn": _build_homo_rgcn,
-    "homo_hgt": _build_homo_hgt,
+    # TICKET_01 homogeneous references: relation type removed from message passing
+    "homo_sage": _build_homo_sage,   # native GraphSAGE (= derived control of hetero_sage)
+    "homo_gcn": _build_homo_gcn,     # native GCN, reference of rgcn
+    "homo_gt": _build_homo_gt,       # native Graph Transformer, reference of hgt
+    "homo_rgcn": _build_homo_rgcn,   # derived control of rgcn
+    "homo_hgt": _build_homo_hgt,     # derived control of hgt
 }
 
 

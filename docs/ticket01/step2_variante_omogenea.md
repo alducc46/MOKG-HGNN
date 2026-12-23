@@ -1,6 +1,14 @@
-# TICKET_01 – Step 2: varianti omogenee dei backbone (controllo dell'eterogeneità)
+# TICKET_01 – Step 2: reti omogenee di riferimento dei backbone (controllo dell'eterogeneità)
 
-**Data:** 11/12/2026, rivisto il 20/12/2026 (smoke test sul server: 20/12/2026) · **Esito:** ✅ superato
+**Data:** 11/12/2026, rivisto il 20/12 e il 22/12/2026 · **Esito:** ✅ superato: test unitari 29/29 e smoke test di tutti e otto i modelli sul server (20/12 e 23/12)
+
+## Revisione del 22/12/2026: reti omogenee native
+
+Giovanni ha chiesto tre correzioni prima di completare lo Step 3.
+
+1. **Come riferimento si usano le reti omogenee native** da cui deriva ogni backbone: GraphSAGE per HeteroSAGE (è già `homo_sage`), **GCN** per RGCN (`homo_gcn`) e **Graph Transformer** per HGT (`homo_gt`). I due modelli nuovi sono stati aggiunti a `BACKBONES`.
+2. **Le varianti derivate `homo_rgcn` e `homo_hgt` restano** nella griglia come controllo di coerenza. `homo_rgcn` e `homo_sage` sono lo **stesso operatore** (sezione "Due note per l'interpretazione"). A griglia finita si sceglierà quali varianti tenere nella tesi.
+3. **Griglia solo a 700 geni**: 80 run sul grafo più 10 di SH-kg, 90 in tutto (si veda `step3_run.md`).
 
 ## Revisione del 20/12/2026
 
@@ -11,7 +19,7 @@ Nell'incontro con Giovanni del 17/12/2026 sono state concordate due correzioni a
 
 ## Obiettivo
 
-Lo Step 2 prepara il controllo (a) del §5.2 del ticket, che risponde alla domanda *"l'eterogeneità paga?"*. Per **ognuno dei tre backbone** si costruisce una **variante omogenea**, cioè una sua versione **cieca ai tipi di arco**: il message passing tratta tutti gli archi allo stesso modo, mentre tutto il resto del modello resta invariato. Le varianti vanno poi verificate con uno smoke test (2 epoche, **700 geni**, split 43), confrontandone il numero di parametri con quello della versione eterogenea.
+Lo Step 2 prepara il controllo (a) del §5.2 del ticket, che risponde alla domanda *"l'eterogeneità paga?"*. Per **ognuno dei tre backbone** si preparano due riferimenti omogenei: la **rete omogenea nativa** da cui il backbone deriva e, per RGCN e HGT, una **variante omogenea derivata**, cioè una sua versione **cieca ai tipi di arco**: il message passing tratta tutti gli archi allo stesso modo, mentre tutto il resto del modello resta invariato. Le varianti vanno poi verificate con uno smoke test (2 epoche, **700 geni**, split 43), confrontandone il numero di parametri con quello della versione eterogenea.
 
 ## Implementazione
 
@@ -83,6 +91,46 @@ $$
 
 Rispetto alle altre due varianti, `homo_hgt` rinuncia anche alle **proiezioni per tipo di nodo**, oltre che ai pesi per relazione. Il motivo è che in HGT le due cose non si possono separare: la tipizzazione è intrinseca all'operatore. Il confronto `hgt` / `homo_hgt` misura quindi il contributo dell'**intera tipizzazione dentro l'operatore**. Encoder e readout restano comunque per tipo, come nelle altre coppie.
 
+### Reti omogenee native: GCN (`homo_gcn`) e Graph Transformer (`homo_gt`)
+
+Le varianti derivate tolgono i tipi **dallo stesso operatore** del backbone. Le reti native sono invece le architetture omogenee classiche da cui ogni backbone deriva. Usano le stesse funzioni `_homogenize` e `_split_back`, e la stessa profondità, larghezza, attivazione e dropout del config del backbone di riferimento.
+
+| Backbone | Rete nativa | Classe PyG | Nome in `BACKBONES` | Config |
+|---|---|---|---|---|
+| HeteroSAGE | GraphSAGE | `SAGEConv` | `homo_sage` | sage (256, 3 strati) |
+| RGCN | GCN | `GCNConv` | `homo_gcn` | rgcn (64, 2 strati) |
+| HGT | Graph Transformer | `TransformerConv` | `homo_gt` | hgt (256, 1 strato, 8 teste) |
+
+**`homo_gcn`.** Un `GCNConv` per strato con le impostazioni predefinite di PyG: aggiunge un self-loop a ogni nodo e usa la normalizzazione simmetrica,
+
+$$
+H' = \hat D^{-1/2}\,(A + I)\,\hat D^{-1/2}\, H\, W + b,
+$$
+
+dove $\hat D$ è il grado dei nodi contato con i self-loop. Ogni vicino pesa quindi $1/\sqrt{d_i\,d_j}$, e c'è una sola matrice $W$ condivisa da nodo e vicini.
+
+**`homo_gt`.** Un `TransformerConv` per strato con le **8 teste di HGT**. Le scelte di dettaglio, lasciate a noi da Giovanni, sono queste:
+- ogni testa ha 256/8 = 32 canali e le teste vengono concatenate, così la larghezza resta 256 come in `HGTConv`;
+- il termine del nodo stesso (`root_weight`) resta attivo, come la connessione residua di HGT;
+- niente *gating* (`beta=False`) e niente dropout sull'attenzione, che `HGTConv` non ha.
+
+L'attenzione pesa ogni vicino in base al suo contenuto, con proiezioni query, key, value e skip **uniche** per tutti i nodi e tutti gli archi.
+
+### Due note per l'interpretazione
+
+**`homo_rgcn` e `homo_sage` sono lo stesso operatore.** Con una sola relazione, `RGCNConv` calcola $W_0 h_i + W_1 \cdot \text{mean}_{j}(h_j) + b$, cioè esattamente la formula di `SAGEConv` con la media dei vicini. Hanno gli stessi parametri ($2 h^2 + h$ per strato) e, a parità di pesi, gli stessi output: un test unitario lo verifica. Restano due run diversi perché usano **config diversi**: `homo_sage` quello di SAGE (256, 3 strati), `homo_rgcn` quello di RGCN (64, 2 strati). La loro differenza misura quindi solo l'effetto del config.
+
+**GCN e Graph Transformer non differiscono dai backbone solo per i tipi d'arco.** GCN usa una normalizzazione diversa da RGCN: simmetrica, con self-loop e una sola matrice, invece del termine del nodo $W_0$ e della media per relazione. `TransformerConv` non ha né le proiezioni per tipo di nodo né i pesi di attenzione, messaggio e priorità per relazione di HGT. Il confronto backbone − rete nativa misura quindi **tipizzazione e operatore insieme**. Il confronto con la variante derivata, che cambia solo la tipizzazione, aiuta a separare i due effetti. Va ricordato quando si leggono i risultati.
+
+### Archi duplicati dopo la fusione dei tipi
+
+Quando i tipi vengono fusi, due relazioni che collegano la stessa coppia ordinata di nodi producono un arco **duplicato**. Il duplicato peserebbe due volte nella media (SAGE, RGCN), nel grado della normalizzazione (GCN) e nell'attenzione (Transformer). Lo script [`scripts/backbone_comparison/count_fused_edges.py`](../../scripts/backbone_comparison/count_fused_edges.py) lo misura sui **template reali** a 700 geni degli split 43-52. Per ogni template conta:
+- gli archi per relazione e le coppie distinte;
+- i duplicati nella stessa relazione e fra relazioni diverse, con le relazioni responsabili;
+- i self-loop, che in GCN si sommano a quelli aggiunti da `GCNConv`.
+
+**Risultato sui template reali (23/12/2026): nessun duplicato e nessun self-loop** in tutti e 10 i template a 700 geni. La fusione dei tipi quindi non cambia il peso di nessun arco, e in `homo_gcn` gli unici self-loop sono quelli aggiunti da `GCNConv`. I dettagli sono nella sezione "Risultati sul server".
+
 ### Limiti da tenere presenti nell'interpretazione
 
 - La cecità riguarda **solo il message passing**. L'encoder (pesi per tipo di nodo, embedding per i tipi senza feature) e il readout (media per tipo) usano ancora il tipo di nodo, come previsto dal ticket. Il controllo misura quindi il contributo della **tipizzazione degli archi**, non di ogni informazione sul tipo.
@@ -98,38 +146,47 @@ Rispetto alle altre due varianti, `homo_hgt` rinuncia anche alle **proiezioni pe
 
 ## Verifica del codice (test unitari)
 
-Lo script [`scripts/backbone_comparison/check_homo_backbones.py`](../../scripts/backbone_comparison/check_homo_backbones.py) sostituisce `check_homo_sage.py` e verifica le tre varianti su un **grafo sintetico** con lo stesso schema di quello reale: 6 tipi di nodo e le 7 relazioni di `build_hetero_graph.py`, rese bidirezionali da `ToUndirected`, per un totale di 12 tipi di arco. Non richiede dati e gira in pochi secondi su CPU:
+Lo script [`scripts/backbone_comparison/check_homo_backbones.py`](../../scripts/backbone_comparison/check_homo_backbones.py) sostituisce `check_homo_sage.py` e verifica tutti i modelli omogenei su un **grafo sintetico** con lo stesso schema di quello reale: 6 tipi di nodo e le 7 relazioni di `build_hetero_graph.py`, rese bidirezionali da `ToUndirected`, per un totale di 12 tipi di arco. Non richiede dati e gira in pochi secondi su CPU:
 
 ```bash
 conda run -n gnn python scripts/backbone_comparison/check_homo_backbones.py
 ```
 
-Eseguito con torch 2.7.0 e torch_geometric 2.7.0, le stesse versioni dell'ambiente del progetto. Esito: **18 controlli su 18 superati**. Il 21/12/2026 lo script è stato rieseguito **sul server**, nell'ambiente `gnn` del cluster, con lo stesso esito (`OVERALL: PASS (18/18 checks)`; output in [`step2_check_homo_backbones_output_server.txt`](step2_check_homo_backbones_output_server.txt)).
+Eseguito con torch 2.7.0 e torch_geometric 2.7.0, le stesse versioni dell'ambiente del progetto.
 
-| Controllo | `homo_sage` | `homo_rgcn` | `homo_hgt` |
+| Versione dello script | Controlli | In locale | Sul server (ambiente `gnn`) |
 |---|---|---|---|
-| Registrata in `BACKBONES` | PASS | PASS | PASS |
-| Modello completo: passaggio in avanti su un batch di 4 grafi (logits 4 × 27) e all'indietro con gradienti finiti | PASS | PASS | PASS |
-| Restituisce tutti i 6 tipi di nodo con le dimensioni originali | PASS | PASS | PASS |
-| Coincide con l'operatore di riferimento di PyG (`SAGEConv`, `RGCNConv`, `HGTConv`) applicato alla vista omogenea `HeteroData.to_homogeneous()`, con gli stessi pesi (differenza 0) | PASS | PASS | PASS |
-| Nel caso degenere coincide con il suo backbone, con gli stessi pesi | PASS (una relazione) | PASS (una relazione) | PASS (una relazione e un tipo di nodo) |
-| Un solo insieme di pesi di relazione per strato, contro i 12 del backbone | PASS | PASS | PASS |
+| 20/12: tre varianti derivate | 18 | 18/18 PASS | 18/18 PASS (21/12) |
+| 22/12: più le reti native e l'identità `homo_rgcn` = `homo_sage` | 29 | 29/29 PASS | **29/29 PASS (23/12)** |
 
-Il quarto e il quinto controllo sono i più importanti. Insieme mostrano che ogni variante è **esattamente** il suo backbone senza tipizzazione: quando c'è un solo tipo le due versioni sono identiche, e con più tipi l'unica differenza è che la variante li ignora.
+L'output dell'esecuzione sul server del 23/12 è in [`step2_check_homo_backbones_output_server.txt`](step2_check_homo_backbones_output_server.txt), che sostituisce quello del 21/12. L'avviso di PyG stampato durante il test (`… do not occur as destination type in any edge type`) è atteso: viene dal controllo sul caso degenere con la sola relazione gene → pathway, in cui i geni non ricevono archi. Non indica un errore.
+
+| Controllo | `homo_sage` | `homo_gcn` | `homo_gt` | `homo_rgcn` | `homo_hgt` |
+|---|---|---|---|---|---|
+| Registrato in `BACKBONES` | PASS | PASS | PASS | PASS | PASS |
+| Modello completo: passaggio in avanti su un batch di 4 grafi (logits 4 × 27) e all'indietro con gradienti finiti | PASS | PASS | PASS | PASS | PASS |
+| Restituisce tutti i 6 tipi di nodo con le dimensioni originali | PASS | PASS | PASS | PASS | PASS |
+| Coincide con l'operatore di PyG (`SAGEConv`, `GCNConv`, `TransformerConv`, `RGCNConv`, `HGTConv`) applicato a `HeteroData.to_homogeneous()`, con gli stessi pesi (differenza 0) | PASS | PASS | PASS | PASS | PASS |
+| Nel caso degenere coincide con il suo backbone, con gli stessi pesi (solo varianti derivate) | PASS | – | – | PASS | PASS |
+| Un solo insieme di pesi di relazione per strato, contro i 12 del backbone | PASS | PASS | PASS | PASS | PASS |
+
+A questi si aggiunge un controllo: **`homo_rgcn` e `homo_sage`, con pesi corrispondenti, danno lo stesso output** su tutti i nodi, con lo stesso numero di parametri.
+
+Per le varianti derivate, il quarto e il quinto controllo mostrano insieme che ogni variante è **esattamente** il suo backbone senza tipizzazione: quando c'è un solo tipo le due versioni sono identiche, e con più tipi l'unica differenza è che la variante li ignora.
 
 ## Smoke test e conteggio dei parametri
 
-**Script:** [`scripts/backbone_comparison/smoke_test.sh`](../../scripts/backbone_comparison/smoke_test.sh). Si lancia dalla radice della repo, tramite Slurm sul cluster:
+**Script:** [`scripts/backbone_comparison/smoke_test.sh`](../../scripts/backbone_comparison/smoke_test.sh). Si lancia dalla radice della repo, tramite Slurm sul cluster. La variabile `MODELS` sceglie i modelli (di default tutti e otto); per le due reti native aggiunte il 22/12:
 
 ```bash
-sbatch --time=02:00:00 ~/mokg_slurm/mokg_gpu.sbatch bash scripts/backbone_comparison/smoke_test.sh
+MODELS="homo_gcn homo_gt" sbatch --time=01:00:00 ~/mokg_slurm/mokg_gpu.sbatch bash scripts/backbone_comparison/smoke_test.sh
 ```
 
 Lo script esegue quattro operazioni:
 
 1. verifica che gli split congelati nello Step 1 siano intatti (`freeze_splits.py`);
 2. crea una configurazione di smoke per ciascun backbone, **identica** al suo config congelato tranne `num_epochs: 2` e il nome dell'esperimento (`ticket01_smoke`), così i run di prova non si mescolano con quelli veri;
-3. lancia, attraverso la pipeline normale (`train_and_eval.sh` → selezione delle feature → template del grafo → `train.py`), un run per ciascuno dei **sei modelli** (`hetero_sage`, `homo_sage`, `rgcn`, `homo_rgcn`, `hgt`, `homo_hgt`) a **700 geni**, sullo split 43 con seed del modello 2025;
+3. lancia, attraverso la pipeline normale (`train_and_eval.sh` → selezione delle feature → template del grafo → `train.py`), un run per ciascuno dei modelli scelti (`hetero_sage`, `homo_sage`, `rgcn`, `homo_gcn`, `homo_rgcn`, `hgt`, `homo_gt`, `homo_hgt`) a **700 geni**, sullo split 43 con seed del modello 2025;
 4. chiama [`scripts/backbone_comparison/count_params.py`](../../scripts/backbone_comparison/count_params.py), che controlla i criteri di superamento e conta i parametri dei run a 700 geni.
 
 **Criteri di superamento dello smoke test**, controllati da `count_params.py` per ogni run:
@@ -156,6 +213,88 @@ La macro-F1 di questi run **non ha significato** e non va riportata.
 I rapporti fra backbone e variante sono **12,0×** per SAGE, **6,5×** per RGCN e **6,4×** per HGT sul solo backbone, e rispettivamente 7,51×, 3,54× e 3,71× sul modello intero. Per RGCN e HGT il rapporto sul backbone è minore di 12 perché parte dei loro parametri non dipende dalle relazioni: il termine del nodo stesso $W_0$ in RGCN, le proiezioni per tipo di nodo in HGT. I numeri di RGCN sono più piccoli perché il suo config usa una dimensione nascosta di 64 invece di 256.
 
 ## Risultati sul server
+
+### Reti omogenee native: archi duplicati e smoke test
+
+#### Archi dopo la fusione dei tipi (23/12/2026)
+
+`count_fused_edges.py` eseguito sul server sui 10 template a 700 geni degli split 43-52 (output completo in `docs/ticket01/step2_fused_edges.md`):
+
+| Template (split) | Nodi | Tipi di arco | Archi = coppie distinte | Duplicati nella stessa relazione | Duplicati fra relazioni | Self-loop |
+|---|---|---|---|---|---|---|
+| 43 | 3.012 | 12 | 33.454 | 0 | 0 | 0 |
+| 44 | 3.021 | 12 | 33.398 | 0 | 0 | 0 |
+| 45 | 3.033 | 12 | 33.688 | 0 | 0 | 0 |
+| 46 | 3.013 | 12 | 33.508 | 0 | 0 | 0 |
+| 47 | 3.023 | 12 | 33.430 | 0 | 0 | 0 |
+| 48 | 3.026 | 12 | 33.472 | 0 | 0 | 0 |
+| 49 | 3.035 | 12 | 33.622 | 0 | 0 | 0 |
+| 50 | 3.022 | 12 | 33.468 | 0 | 0 | 0 |
+| 51 | 3.009 | 12 | 33.372 | 0 | 0 | 0 |
+| 52 | 3.027 | 12 | 33.612 | 0 | 0 | 0 |
+
+Archi per relazione nel template dello split 43 (la somma è 33.454):
+
+| Relazione | Archi | Relazione inversa | Archi |
+|---|---|---|---|
+| `gene → gene` (interacts) | 2.544 | – | – |
+| `miRNA → gene` (targets) | 203 | `gene → miRNA` | 203 |
+| `TF → gene` (regulates) | 419 | `gene → TF` | 419 |
+| `gene → pathway` (member_of) | 3.395 | `pathway → gene` | 3.395 |
+| `gene → GO_term` (annotated_with) | 9.273 | `GO_term → gene` | 9.273 |
+| `GO_term → GO_term` (is_a) | 2.610 | – | – |
+| `gene → disease` (associated_with) | 860 | `disease → gene` | 860 |
+
+**Lettura.**
+- In tutti i template **ogni arco collega una coppia ordinata di nodi diversa**: nessuna coppia compare due volte, né nella stessa relazione né in relazioni diverse. La fusione dei tipi non raddoppia quindi il peso di nessun vicino, né nelle medie (`homo_sage`, `homo_rgcn`) né nella normalizzazione di GCN o nell'attenzione (`homo_gcn`, `homo_gt`, `homo_hgt`).
+- **Non ci sono self-loop.** In `homo_gcn` gli unici self-loop sono quindi quelli che `GCNConv` aggiunge per costruzione.
+- Le relazioni fra tipi diversi hanno ciascuna la sua **inversa con lo stesso numero di archi**, creata da `ToUndirected`. Le due relazioni fra nodi dello stesso tipo (gene–gene e GO–GO) sono state rese simmetriche al loro interno, senza una relazione inversa separata. È da qui che vengono i 12 tipi di arco: 7 relazioni più 5 inverse.
+- L'arco A → B e il suo inverso B → A sono coppie **ordinate diverse**, quindi non contano come duplicati. Nella vista omogenea il grafo resta non orientato, come nella versione eterogenea.
+
+#### Smoke test di `homo_gcn` e `homo_gt` (23/12/2026)
+
+Eseguito sul cluster con:
+
+```bash
+MODELS="homo_gcn homo_gt" sbatch --time=01:00:00 ~/mokg_slurm/mokg_gpu.sbatch bash scripts/backbone_comparison/smoke_test.sh
+```
+
+Il job **15701** è terminato con stato `COMPLETED` (`ExitCode 0:0`) in **5 min 31 s**, e il log si chiude con `OVERALL smoke test: PASS (8 run)`. `count_params.py` ha ricontrollato tutti gli smoke test a 700 geni presenti: i due nuovi e i sei del 20/12. Le tabelle sono salvate in `docs/ticket01/step2_param_counts.md`.
+
+| Modello | Geni | Split | Epoche (eseguite/attese) | s/epoca | Tipi di arco | Esito | Smoke test |
+|---|---|---|---|---|---|---|---|
+| hetero_sage | 700 | 43 | 2/2 | 27,2 / 27,0 | 12 | PASS | 20/12 |
+| homo_sage | 700 | 43 | 2/2 | 16,0 / 15,8 | 12 | PASS | 20/12 |
+| rgcn | 700 | 43 | 2/2 | 7,1 / 6,9 | 12 | PASS | 20/12 |
+| **homo_gcn** | 700 | 43 | 2/2 | 11,7 / 5,0 | 12 | PASS | **23/12** |
+| homo_rgcn | 700 | 43 | 2/2 | 6,8 / 6,7 | 12 | PASS | 20/12 |
+| hgt | 700 | 43 | 2/2 | 23,1 / 23,0 | 12 | PASS | 20/12 |
+| **homo_gt** | 700 | 43 | 2/2 | 15,9 / 15,7 | 12 | PASS | **23/12** |
+| homo_hgt | 700 | 43 | 2/2 | 22,9 / 22,8 | 12 | PASS | 20/12 |
+
+**Numero di parametri (dal checkpoint):** i conteggi di `homo_gcn` (backbone 8.320, totale 27.227) e di `homo_gt` (backbone 263.168, totale 535.323) coincidono esattamente con i valori attesi riportati qui sotto, e lo stesso vale per gli altri sei modelli. I rapporti backbone / rete omogenea sono:
+
+| Coppia | Solo backbone | Modello intero |
+|---|---|---|
+| hetero_sage / homo_sage (nativa = derivata) | 12,0× | 7,51× |
+| rgcn / homo_gcn (nativa) | 12,8× | 4,61× |
+| hgt / homo_gt (nativa) | 6,7× | 3,83× |
+| rgcn / homo_rgcn (derivata) | 6,5× | 3,54× |
+| hgt / homo_hgt (derivata) | 6,4× | 3,71× |
+
+**Lettura.**
+- Le due reti native attraversano l'intera pipeline reale senza errori e sono pronte per i run di prova dello Step 3 (task 70-71).
+- **Tempi per epoca.** `homo_gcn` impiega circa 5 s per epoca. La prima epoca dura di più (11,7 s) perché include l'avvio della GPU, che pesa di più su un modello così piccolo. `homo_gt` impiega circa 16 s, meno di HGT (23 s), perché non deve calcolare proiezioni separate per tipo di nodo e di relazione.
+- **Capacità.** `homo_gcn` è il modello più piccolo della griglia: il backbone ha 12,8 volte meno parametri di RGCN, contro le 6,5 di `homo_rgcn`, perché GCN usa una sola matrice per strato invece di due. Questa differenza di capacità va tenuta presente, insieme a quella di operatore, nel confronto `rgcn − homo_gcn`.
+
+Valori attesi dei parametri, calcolati prima dello smoke test con i config reali come per le varianti derivate:
+
+| Modello | Pesi per relazione | Encoder | Backbone | Classificatore | Totale |
+|---|---|---|---|---|---|
+| `homo_gcn` | 1 | 704 | 8.320 | 18.203 | 27.227 |
+| `homo_gt` | 1 | 2.816 | 263.168 | 269.339 | 535.323 |
+
+
 
 ### Smoke test delle sei configurazioni (700 geni)
 
@@ -252,4 +391,4 @@ Il job è terminato con stato **`COMPLETED`** (`ExitCode 0:0`) in **6 min 41 s**
 
 ## Prossimo passo
 
-Step 3, solo a 700 geni: un run di prova per ciascuno dei sei modelli KG per stimare i tempi, poi i 60 run del regime KG (tre backbone e le loro tre varianti omogenee, sugli split 43-52), seguiti dai 10 run di SH-kg.
+Step 3, solo a 700 geni: 80 run del regime KG (tre backbone, tre reti omogenee native e due varianti derivate, sugli split 43-52) e 10 run di SH-kg. I sei modelli della prima griglia e SH-kg sono già in esecuzione; `homo_gcn` e `homo_gt` si aggiungono dopo il loro smoke test.

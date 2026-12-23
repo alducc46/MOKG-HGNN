@@ -4,6 +4,14 @@ synthetic graph: 6 node types, 12 edge types, hidden=16, layers=2, heads=2
 [PASS] homo_sage registered in BACKBONES
 [PASS] homo_sage: full model forward + backward (logits (4, 27), finite grads)
 [PASS] homo_sage: all node types returned with original sizes
+--- homo_gcn
+[PASS] homo_gcn registered in BACKBONES
+[PASS] homo_gcn: full model forward + backward (logits (4, 27), finite grads)
+[PASS] homo_gcn: all node types returned with original sizes
+--- homo_gt
+[PASS] homo_gt registered in BACKBONES
+[PASS] homo_gt: full model forward + backward (logits (4, 27), finite grads)
+[PASS] homo_gt: all node types returned with original sizes
 --- homo_rgcn
 [PASS] homo_rgcn registered in BACKBONES
 [PASS] homo_rgcn: full model forward + backward (logits (4, 27), finite grads)
@@ -15,17 +23,24 @@ synthetic graph: 6 node types, 12 edge types, hidden=16, layers=2, heads=2
 
 --- equivalence with PyG on HeteroData.to_homogeneous()
 [PASS] homo_sage == reference operator on to_homogeneous()  (max |diff| 0.0e+00)
+[PASS] homo_gcn == reference operator on to_homogeneous()  (max |diff| 0.0e+00)
+[PASS] homo_gt == reference operator on to_homogeneous()  (max |diff| 0.0e+00)
 [PASS] homo_rgcn == reference operator on to_homogeneous()  (max |diff| 0.0e+00)
 [PASS] homo_hgt == reference operator on to_homogeneous()  (max |diff| 0.0e+00)
 
---- one relation: control == backbone (same weights)
+--- derived controls, one relation: control == backbone (same weights)
 [PASS] hetero_sage == homo_sage on the destination nodes
 [PASS] rgcn == homo_rgcn on every node
 [PASS] hgt == homo_hgt with one node type and one relation
 
+--- homo_rgcn == homo_sage (same operator, matching weights)
+[PASS] homo_rgcn gives the same output as homo_sage on every node  (params 1,056 = 1,056)
+
 --- relation weight sets per layer and backbone parameters (toy graph)
 [PASS] hetero_sage: 12 relation weight sets/layer | homo_sage: 1  (params 12,672 vs 1,056 = 12.0x)
+[PASS] rgcn: 12 relation weight sets/layer | homo_gcn: 1  (params 6,688 vs 544 = 12.3x)
+[PASS] hgt: 12 relation weight sets/layer | homo_gt: 1  (params 19,260 vs 2,176 = 8.9x)
 [PASS] rgcn: 12 relation weight sets/layer | homo_rgcn: 1  (params 6,688 vs 1,056 = 6.3x)
 [PASS] hgt: 12 relation weight sets/layer | homo_hgt: 1  (params 19,260 vs 2,694 = 7.1x)
 
-OVERALL: PASS (18/18 checks)
+OVERALL: PASS (29/29 checks)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """TICKET_01 - Step 3: progress and timings of the comparison grid, WITHOUT test metrics.
 
-The grid: 6 KG models (hetero_sage, rgcn, hgt and their homogeneous controls homo_sage,
-homo_rgcn, homo_hgt) + SH-kg, at 700 genes, x 10 frozen splits (43-52) = 70 cells. For every cell it looks for the newest finished run
+The grid: 8 KG models (hetero_sage, rgcn, hgt; native homogeneous homo_sage, homo_gcn, homo_gt;
+derived controls homo_rgcn, homo_hgt) + SH-kg, at 700 genes, x 10 frozen splits (43-52) = 90 cells. For every cell it looks for the newest finished run
 (confusion_matrix.csv present) in results/ticket01_kg_<model>/ or results/ticket01_shkg/ and
 reads ONLY history.csv: epochs actually trained (early stopping) and seconds per epoch.
 Test metrics are deliberately not printed: they are read once, in Step 4.
@@ -11,7 +11,7 @@ Usage (from the repo root):
     python scripts/backbone_comparison/grid_status.py             # summary per model x level
     python scripts/backbone_comparison/grid_status.py --cells     # also one line per cell
     python scripts/backbone_comparison/grid_status.py --csv results/ticket01/grid_status.csv
-Exit code 0 when all 70 cells are done, 1 otherwise.
+Exit code 0 when all 90 cells are done, 1 otherwise.
 """
 import argparse
 import csv
@@ -22,7 +22,7 @@ import re
 import statistics as st
 import sys
 
-MODELS = ["hetero_sage", "homo_sage", "rgcn", "homo_rgcn", "hgt", "homo_hgt", "sh_kg"]
+MODELS = ["hetero_sage", "homo_sage", "rgcn", "homo_gcn", "homo_rgcn", "hgt", "homo_gt", "homo_hgt", "sh_kg"]
 LEVELS = [700]                     # 700 genes only (decided with Giovanni)
 SEEDS = list(range(43, 53))
 EXP = {m: f"ticket01_kg_{m}" for m in MODELS if m != "sh_kg"} | {"sh_kg": "ticket01_shkg"}

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """TICKET_01 - Step 2: smoke-test verdict and parameter counts from the saved runs.
 
-Pairs: hetero_sage/homo_sage, rgcn/homo_rgcn, hgt/homo_hgt (backbone vs its homogeneous control).
+Pairs: backbone vs native homogeneous network (hetero_sage/homo_sage, rgcn/homo_gcn, hgt/homo_gt)
+and vs derived control (rgcn/homo_rgcn, hgt/homo_hgt).
 
 The number of parameters does not depend on training (only their values do), so it
 is read EXACTLY from each smoke run's checkpoint (model_best.pt, a state_dict): every
@@ -46,7 +47,9 @@ def finite(v):
         return False
 
 
-PAIRS = [("hetero_sage", "homo_sage"), ("rgcn", "homo_rgcn"), ("hgt", "homo_hgt")]
+PAIRS = [("hetero_sage", "homo_sage"), ("rgcn", "homo_gcn"), ("hgt", "homo_gt"),
+         ("rgcn", "homo_rgcn"), ("hgt", "homo_hgt")]
+ORDER = ["hetero_sage", "homo_sage", "rgcn", "homo_gcn", "homo_rgcn", "hgt", "homo_gt", "homo_hgt"]
 
 
 def relation_weight_sets(sd):
@@ -64,7 +67,9 @@ def relation_weight_sets(sd):
     per_rel = [k for k in sd if k.startswith(pre + "convs.") and k.endswith("lin_l.weight")]
     if per_rel:
         return len(per_rel)
-    return 1 if pre + "lin_l.weight" in sd else None
+    if pre + "lin_l.weight" in sd or pre + "lin.weight" in sd or pre + "lin_query.weight" in sd:
+        return 1                                     # one untyped SAGE / GCN / Transformer operator
+    return None
 
 
 def inspect(run_dir):
@@ -119,7 +124,7 @@ def main():
     for d in dirs:                                   # sorted by timestamp -> last one wins
         r = inspect(d)
         newest[(r.get("backbone"), r.get("genes"), r.get("split"), d if r["missing"] else "")] = r
-    order = {m: i for i, m in enumerate(sum(map(list, PAIRS), []))}
+    order = {m: i for i, m in enumerate(ORDER)}
     runs = [r for r in newest.values() if r["missing"] or not args.genes or r.get("genes") in args.genes]
     runs = sorted(runs, key=lambda r: (-(r.get("genes") or 0), order.get(r.get("backbone"), 99)))
 

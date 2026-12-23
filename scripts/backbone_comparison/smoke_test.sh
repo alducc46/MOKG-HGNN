@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# TICKET_01 - Step 2: smoke test of the three backbones and of their homogeneous controls
-# (hetero_sage/homo_sage, rgcn/homo_rgcn, hgt/homo_hgt), then parameter count from the
-# checkpoints.
+# TICKET_01 - Step 2: smoke test of the three backbones and of their homogeneous references
+# (native: homo_sage, homo_gcn, homo_gt; derived: homo_rgcn, homo_hgt), then parameter
+# count from the checkpoints.
 #
 # Smoke test = the ticket's mini-run: 2 epochs, 700 genes, split 43, through the normal
 # pipeline (train_and_eval.sh -> feature selection -> graph template -> train.py). It only
@@ -13,13 +13,13 @@
 #
 # Usage (from the repo root):
 #   bash scripts/backbone_comparison/smoke_test.sh                     # ticket: 700 genes
-#   MODELS="rgcn homo_rgcn" bash scripts/backbone_comparison/smoke_test.sh
-# Knobs: MODELS (default: all six), GENE_LEVELS (default "700"), SPLIT_SEED (default 43),
+#   MODELS="homo_gcn homo_gt" bash scripts/backbone_comparison/smoke_test.sh
+# Knobs: MODELS (default: all eight), GENE_LEVELS (default "700"), SPLIT_SEED (default 43),
 #        EPOCHS (default 2), ENV_NAME (default gnn).
 set -euo pipefail
 
 GENE_LEVELS="${GENE_LEVELS:-700}"
-MODELS="${MODELS:-hetero_sage homo_sage rgcn homo_rgcn hgt homo_hgt}"
+MODELS="${MODELS:-hetero_sage homo_sage rgcn homo_gcn homo_rgcn hgt homo_gt homo_hgt}"
 SPLIT_SEED="${SPLIT_SEED:-43}"
 EPOCHS="${EPOCHS:-2}"
 ENV_NAME="${ENV_NAME:-gnn}"
@@ -46,8 +46,8 @@ PY
 base_config() {   # model -> tuned config of its backbone
     case "$1" in
         hetero_sage|homo_sage) echo configs/config_kg_hgnn_sage.yml ;;
-        rgcn|homo_rgcn)        echo configs/config_kg_hgnn_rgcn.yml ;;
-        hgt|homo_hgt)          echo configs/config_kg_hgnn_hgt.yml ;;
+        rgcn|homo_gcn|homo_rgcn) echo configs/config_kg_hgnn_rgcn.yml ;;
+        hgt|homo_gt|homo_hgt)    echo configs/config_kg_hgnn_hgt.yml ;;
         *) echo "unknown model: $1" >&2; exit 1 ;;
     esac
 }

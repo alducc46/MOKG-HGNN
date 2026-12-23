@@ -3,7 +3,8 @@
 #
 #   bash scripts/backbone_comparison/run_cell.sh MODEL LEVEL SPLIT_SEED
 #     MODEL      hetero_sage | rgcn | hgt               (regime KG, via train_and_eval.sh)
-#                homo_sage | homo_rgcn | homo_hgt       (their homogeneous controls, idem)
+#                homo_sage | homo_gcn | homo_gt         (native homogeneous references, idem)
+#                homo_rgcn | homo_hgt                   (derived homogeneous controls, idem)
 #                sh_kg                                  (features-only MLP, via run_sh_kg.py)
 #     LEVEL      number of genes (the ticket grid uses 700 only)
 #     SPLIT_SEED one of the frozen evaluation splits 43-52
@@ -44,8 +45,8 @@ fi
 
 case "$MODEL" in
     hetero_sage|homo_sage) BASE=configs/config_kg_hgnn_sage.yml ;;
-    rgcn|homo_rgcn)        BASE=configs/config_kg_hgnn_rgcn.yml ;;
-    hgt|homo_hgt)          BASE=configs/config_kg_hgnn_hgt.yml ;;
+    rgcn|homo_gcn|homo_rgcn) BASE=configs/config_kg_hgnn_rgcn.yml ;;
+    hgt|homo_gt|homo_hgt)    BASE=configs/config_kg_hgnn_hgt.yml ;;
     sh_kg)
         if [ "$DRY_RUN" = "1" ]; then
             py scripts/backbone_comparison/run_sh_kg.py --level "$LEVEL" --seed "$SEED" --dry-run
